@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+*.zip
+*.csv
+*.pem
+.env
+trust.json
+dash.json
+docs/screenshots/
