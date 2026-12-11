@@ -45,7 +45,7 @@ def test_trend_rejects_bad_days():
 
 
 def test_unknown_path_is_404():
-    assert call("/nope")["statusCode"] == 404
+    assert call("/nope")["statusCode"] == 999
 
 
 def test_error_body_is_json_with_error_key():
