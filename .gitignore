@@ -18,3 +18,5 @@ venv/
 node_modules/
 samconfig.toml
 .DS_Store
+patch.py
+patch2.py
