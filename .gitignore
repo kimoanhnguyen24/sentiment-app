@@ -8,3 +8,13 @@ __pycache__/
 trust.json
 dash.json
 docs/screenshots/
+.aws-sam/
+.env
+*.zip
+__pycache__/
+*.pyc
+venv/
+.venv/
+node_modules/
+samconfig.toml
+.DS_Store

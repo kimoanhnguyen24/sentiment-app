@@ -79,6 +79,8 @@ def read_rows(bucket, key):
 
 
 def process_object(bucket, key):
+    parts = key.split("/")
+    owner = parts[1] if len(parts) >= 3 and parts[0] == "uploads" else "unknown"
     started = time.time()
     valid, bad = read_rows(bucket, key)
     for line_no, reason in bad:
@@ -113,6 +115,7 @@ def process_object(bucket, key):
                            for k, v in r["SentimentScore"].items()},
                 "source": "batch",
                 "source_file": key,
+                "owner_id": owner,
                 "review_date": today,
                 "created_at": now,
                 "expires_at": now + TTL_SECONDS,

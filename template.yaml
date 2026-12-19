@@ -1,0 +1,446 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Sentiment Analysis for small e-commerce shops (serverless)
+
+Parameters:
+  AlertEmail:
+    Type: String
+    Description: Email nhan canh bao (can bam Confirm trong mail SNS)
+  AllowSelfSignUp:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+  DomainName:
+    Type: String
+    Default: ''
+    Description: Ten mien rieng, vi du reviews.example.com (de trong = dung domain cloudfront.net)
+  CertificateArn:
+    Type: String
+    Default: ''
+    Description: ACM certificate ARN o region us-east-1 (bat buoc neu co DomainName)
+  HostedZoneId:
+    Type: String
+    Default: ''
+    Description: Route 53 hosted zone ID (tuy chon, de tu tao ban ghi DNS)
+
+Conditions:
+  HasDomain: !And [!Not [!Equals [!Ref DomainName, '']], !Not [!Equals [!Ref CertificateArn, '']]]
+  HasZone: !And [!Condition HasDomain, !Not [!Equals [!Ref HostedZoneId, '']]]
+  SelfSignUp: !Equals [!Ref AllowSelfSignUp, 'true']
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures: [arm64]
+    Handler: lambda_function.lambda_handler
+    Timeout: 10
+    MemorySize: 256
+    Tags:
+      Project: sentiment-analysis
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref ResultsTable
+        ALLOWED_ORIGIN: !If [HasDomain, !Sub 'https://${DomainName}', !Sub 'https://${Distribution.DomainName}']
+
+Resources:
+  # ---------- Data ----------
+  ResultsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: sentiment-results
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: id, AttributeType: S}
+        - {AttributeName: product_id, AttributeType: S}
+        - {AttributeName: sentiment, AttributeType: S}
+        - {AttributeName: owner_id, AttributeType: S}
+        - {AttributeName: created_at, AttributeType: N}
+      KeySchema:
+        - {AttributeName: id, KeyType: HASH}
+      GlobalSecondaryIndexes:
+        - IndexName: gsi-product
+          KeySchema: [{AttributeName: product_id, KeyType: HASH}, {AttributeName: created_at, KeyType: RANGE}]
+          Projection: {ProjectionType: ALL}
+        - IndexName: gsi-sentiment
+          KeySchema: [{AttributeName: sentiment, KeyType: HASH}, {AttributeName: created_at, KeyType: RANGE}]
+          Projection: {ProjectionType: ALL}
+        - IndexName: gsi-owner
+          KeySchema: [{AttributeName: owner_id, KeyType: HASH}, {AttributeName: created_at, KeyType: RANGE}]
+          Projection: {ProjectionType: ALL}
+      TimeToLiveSpecification: {AttributeName: expires_at, Enabled: true}
+      StreamSpecification: {StreamViewType: NEW_IMAGE}
+      SSESpecification: {SSEEnabled: true}
+      Tags: [{Key: Project, Value: sentiment-analysis}]
+
+  UploadBucket:
+    Type: AWS::S3::Bucket
+    DependsOn: BatchQueuePolicy
+    Properties:
+      BucketName: !Sub sentiment-upload-${AWS::AccountId}-${AWS::Region}
+      PublicAccessBlockConfiguration: {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+      BucketEncryption:
+        ServerSideEncryptionConfiguration: [{ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}}]
+      LifecycleConfiguration:
+        Rules: [{Id: expire-uploads, Status: Enabled, Prefix: uploads/, ExpirationInDays: 7}]
+      CorsConfiguration:
+        CorsRules:
+          - AllowedMethods: [PUT]
+            AllowedHeaders: ['*']
+            AllowedOrigins: [!If [HasDomain, !Sub 'https://${DomainName}', !Sub 'https://${Distribution.DomainName}']]
+            MaxAge: 3000
+      NotificationConfiguration:
+        QueueConfigurations:
+          - Event: s3:ObjectCreated:*
+            Queue: !GetAtt BatchQueue.Arn
+            Filter: {S3Key: {Rules: [{Name: prefix, Value: uploads/}, {Name: suffix, Value: .csv}]}}
+      Tags: [{Key: Project, Value: sentiment-analysis}]
+
+  BatchDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: sentiment-batch-dlq
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  BatchQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: sentiment-batch-queue
+      VisibilityTimeout: 720
+      SqsManagedSseEnabled: true
+      RedrivePolicy: {deadLetterTargetArn: !GetAtt BatchDLQ.Arn, maxReceiveCount: 3}
+
+  BatchQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [!Ref BatchQueue]
+      PolicyDocument:
+        Statement:
+          - Effect: Allow
+            Principal: {Service: s3.amazonaws.com}
+            Action: sqs:SendMessage
+            Resource: !GetAtt BatchQueue.Arn
+            Condition:
+              ArnLike: {'aws:SourceArn': !Sub 'arn:aws:s3:::sentiment-upload-${AWS::AccountId}-${AWS::Region}'}
+              StringEquals: {'aws:SourceAccount': !Ref AWS::AccountId}
+
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: sentiment-alerts
+      Subscription: [{Protocol: email, Endpoint: !Ref AlertEmail}]
+
+  # ---------- Auth ----------
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: sentiment-users
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: !If [SelfSignUp, false, true]
+      UserPoolTags: {Project: sentiment-analysis}
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: sentiment-web
+      GenerateSecret: false
+      ExplicitAuthFlows: [ALLOW_USER_PASSWORD_AUTH, ALLOW_USER_SRP_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: [code]
+      AllowedOAuthScopes: [openid, email]
+      SupportedIdentityProviders: [COGNITO]
+      CallbackURLs:
+        - !If [HasDomain, !Sub 'https://${DomainName}/', !Sub 'https://${Distribution.DomainName}/']
+        - http://localhost:3000/
+      LogoutURLs:
+        - !If [HasDomain, !Sub 'https://${DomainName}/', !Sub 'https://${Distribution.DomainName}/']
+        - http://localhost:3000/
+
+  UserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      UserPoolId: !Ref UserPool
+      Domain: !Sub sentiment-${AWS::AccountId}
+
+  # ---------- API ----------
+  Api:
+    Type: AWS::Serverless::Api
+    Properties:
+      Name: sentiment-api
+      StageName: prod
+      Auth:
+        DefaultAuthorizer: CognitoAuth
+        AddDefaultAuthorizerToCorsPreflight: false
+        Authorizers:
+          CognitoAuth:
+            UserPoolArn: !GetAtt UserPool.Arn
+      Cors:
+        AllowOrigin: !If [HasDomain, !Sub "'https://${DomainName}'", !Sub "'https://${Distribution.DomainName}'"]
+        AllowHeaders: "'Content-Type,Authorization'"
+        AllowMethods: "'GET,POST,OPTIONS'"
+      GatewayResponses:
+        DEFAULT_4XX:
+          ResponseParameters:
+            Headers:
+              Access-Control-Allow-Origin: !If [HasDomain, !Sub "'https://${DomainName}'", !Sub "'https://${Distribution.DomainName}'"]
+        DEFAULT_5XX:
+          ResponseParameters:
+            Headers:
+              Access-Control-Allow-Origin: !If [HasDomain, !Sub "'https://${DomainName}'", !Sub "'https://${Distribution.DomainName}'"]
+      MethodSettings:
+        - {ResourcePath: '/*', HttpMethod: '*', ThrottlingRateLimit: 10, ThrottlingBurstLimit: 20, MetricsEnabled: true}
+
+  # ---------- Lambda (code lay tu thu muc src/) ----------
+  AnalyzeFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: sentiment-analyze-fn
+      CodeUri: src/analyze/
+      Policies:
+        - Statement:
+            - {Effect: Allow, Action: comprehend:DetectSentiment, Resource: '*'}
+            - {Effect: Allow, Action: dynamodb:PutItem, Resource: !GetAtt ResultsTable.Arn}
+      Events:
+        Post: {Type: Api, Properties: {RestApiId: !Ref Api, Path: /analyze, Method: post}}
+
+  UploadUrlFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: sentiment-upload-url-fn
+      CodeUri: src/upload_url/
+      Environment: {Variables: {UPLOAD_BUCKET: !Ref UploadBucket}}
+      Policies:
+        - Statement:
+            - {Effect: Allow, Action: s3:PutObject, Resource: !Sub '${UploadBucket.Arn}/uploads/*'}
+      Events:
+        Post: {Type: Api, Properties: {RestApiId: !Ref Api, Path: /upload-url, Method: post}}
+
+  ReaderFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: sentiment-reader
+      CodeUri: src/reader/
+      Handler: lambda_function.handler
+      Timeout: 15
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:Query
+              Resource: [!GetAtt ResultsTable.Arn, !Sub '${ResultsTable.Arn}/index/*']
+      Events:
+        Reviews: {Type: Api, Properties: {RestApiId: !Ref Api, Path: /reviews, Method: get}}
+        Products: {Type: Api, Properties: {RestApiId: !Ref Api, Path: /stats/products, Method: get}}
+        Trend: {Type: Api, Properties: {RestApiId: !Ref Api, Path: /stats/trend, Method: get}}
+
+  BatchFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: sentiment-batch-fn
+      CodeUri: src/batch/
+      Timeout: 120
+      MemorySize: 512
+      Policies:
+        - Statement:
+            - {Effect: Allow, Action: s3:GetObject, Resource: !Sub '${UploadBucket.Arn}/uploads/*'}
+            - {Effect: Allow, Action: comprehend:BatchDetectSentiment, Resource: '*'}
+            - {Effect: Allow, Action: [dynamodb:BatchWriteItem, dynamodb:PutItem], Resource: !GetAtt ResultsTable.Arn}
+      Events:
+        Queue: {Type: SQS, Properties: {Queue: !GetAtt BatchQueue.Arn, BatchSize: 1}}
+
+  InstantAlertFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: sentiment-instant-alert
+      CodeUri: src/instant_alert/
+      Environment: {Variables: {TOPIC_ARN: !Ref AlertTopic, THRESHOLD: '0.9'}}
+      Policies:
+        - Statement:
+            - {Effect: Allow, Action: sns:Publish, Resource: !Ref AlertTopic}
+      Events:
+        Stream:
+          Type: DynamoDB
+          Properties:
+            Stream: !GetAtt ResultsTable.StreamArn
+            StartingPosition: LATEST
+            BatchSize: 10
+            FilterCriteria:
+              Filters: [{Pattern: '{"eventName": ["INSERT"]}'}]
+
+  # ---------- Web (S3 + CloudFront, OAC) ----------
+  WebBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub sentiment-web-${AWS::AccountId}-${AWS::Region}
+      PublicAccessBlockConfiguration: {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+      BucketEncryption:
+        ServerSideEncryptionConfiguration: [{ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}}]
+      Tags: [{Key: Project, Value: sentiment-analysis}]
+
+  OAC:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub sentiment-oac-${AWS::StackName}
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        HttpVersion: http2
+        PriceClass: PriceClass_100
+        DefaultRootObject: index.html
+        Aliases: !If [HasDomain, [!Ref DomainName], !Ref AWS::NoValue]
+        ViewerCertificate: !If
+          - HasDomain
+          - {AcmCertificateArn: !Ref CertificateArn, SslSupportMethod: sni-only, MinimumProtocolVersion: TLSv1.2_2021}
+          - {CloudFrontDefaultCertificate: true}
+        Origins:
+          - Id: web
+            DomainName: !GetAtt WebBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt OAC.Id
+            S3OriginConfig: {OriginAccessIdentity: ''}
+        DefaultCacheBehavior:
+          TargetOriginId: web
+          ViewerProtocolPolicy: redirect-to-https
+          Compress: true
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+      Tags: [{Key: Project, Value: sentiment-analysis}]
+
+  WebBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref WebBucket
+      PolicyDocument:
+        Statement:
+          - Effect: Allow
+            Principal: {Service: cloudfront.amazonaws.com}
+            Action: s3:GetObject
+            Resource: !Sub '${WebBucket.Arn}/*'
+            Condition:
+              StringEquals: {'AWS:SourceArn': !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${Distribution}'}
+
+  DnsRecord:
+    Type: AWS::Route53::RecordSet
+    Condition: HasZone
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Ref DomainName
+      Type: A
+      AliasTarget:
+        DNSName: !GetAtt Distribution.DomainName
+        HostedZoneId: Z2FDTNDATAQYW2
+
+  # ---------- Monitoring ----------
+  AnalyzeErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: sentiment-analyze-errors
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{Name: FunctionName, Value: !Ref AnalyzeFunction}]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+
+  BatchErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: sentiment-batch-errors
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{Name: FunctionName, Value: !Ref BatchFunction}]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+
+  Api5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: sentiment-api-5xx
+      Namespace: AWS/ApiGateway
+      MetricName: 5XXError
+      Dimensions: [{Name: ApiName, Value: sentiment-api}]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+
+  DlqAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: sentiment-dlq-not-empty
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions: [{Name: QueueName, Value: !GetAtt BatchDLQ.QueueName}]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+
+  NegativeRatioAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: sentiment-negative-ratio
+      AlarmDescription: Ti le review tieu cuc > 40% (chi tinh khi co it nhat 10 review trong 5 phut)
+      EvaluationPeriods: 1
+      Threshold: 40
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      Metrics:
+        - Id: ratio
+          Expression: IF(total >= 10, 100 * neg / total, 0)
+          Label: NegativePercent
+          ReturnData: true
+        - Id: total
+          ReturnData: false
+          MetricStat:
+            Metric: {Namespace: SentimentApp, MetricName: ReviewsAnalyzed}
+            Period: 300
+            Stat: Sum
+        - Id: neg
+          ReturnData: false
+          MetricStat:
+            Metric: {Namespace: SentimentApp, MetricName: NegativeReviews}
+            Period: 300
+            Stat: Sum
+
+Outputs:
+  SiteUrl:
+    Value: !If [HasDomain, !Sub 'https://${DomainName}', !Sub 'https://${Distribution.DomainName}']
+  CloudFrontDomain:
+    Description: Neu dung ten mien rieng, tro CNAME/Alias ve gia tri nay
+    Value: !GetAtt Distribution.DomainName
+  DistributionId:
+    Value: !Ref Distribution
+  WebBucketName:
+    Value: !Ref WebBucket
+  ApiUrl:
+    Value: !Sub 'https://${Api}.execute-api.${AWS::Region}.amazonaws.com/prod'
+  UserPoolId:
+    Value: !Ref UserPool
+  ClientId:
+    Value: !Ref UserPoolClient
+  CognitoDomain:
+    Value: !Sub 'https://sentiment-${AWS::AccountId}.auth.${AWS::Region}.amazoncognito.com'

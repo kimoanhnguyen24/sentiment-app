@@ -7,15 +7,16 @@ import boto3
 from boto3.dynamodb.conditions import Key, Attr
 
 TABLE = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
-IDX_PRODUCT = os.environ.get("IDX_PRODUCT", "gsi-product")
-IDX_SENTIMENT = os.environ.get("IDX_SENTIMENT", "gsi-sentiment")
+IDX_OWNER = os.environ.get("IDX_OWNER", "gsi-owner")
 SENTIMENTS = ["POSITIVE", "NEGATIVE", "NEUTRAL", "MIXED"]
 ALLOWED_ORIGIN = os.environ.get("ALLOWED_ORIGIN", "")
+
 
 def _default(o):
     if isinstance(o, Decimal):
         return int(o) if o % 1 == 0 else float(o)
     raise TypeError
+
 
 def resp(status, body):
     return {
@@ -30,6 +31,17 @@ def resp(status, body):
 
 def log(**kw):
     print(json.dumps(kw, default=_default, ensure_ascii=False))
+
+
+def owner_of(event):
+    """ID nguoi dung (sub) lay tu token Cognito da duoc API Gateway xac thuc."""
+    claims = ((event.get("requestContext") or {}).get("authorizer") or {}).get("claims") or {}
+    return claims.get("sub")
+
+
+def own(owner, extra=None):
+    cond = Key("owner_id").eq(owner)
+    return cond & extra if extra is not None else cond
 
 
 def query_all(**kwargs):
@@ -47,7 +59,7 @@ def to_iso(epoch):
 
 
 # ---------- GET /reviews ----------
-def list_reviews(qs):
+def list_reviews(qs, owner):
     sentiment = (qs.get("sentiment") or "").upper() or None
     product_id = qs.get("product_id")
     if sentiment and sentiment not in SENTIMENTS:
@@ -60,15 +72,15 @@ def list_reviews(qs):
     except ValueError:
         return resp(400, {"error": "limit phải là số"})
 
-    kwargs = {"ScanIndexForward": False}  # mới nhất trước
+    kwargs = {"IndexName": IDX_OWNER, "ScanIndexForward": False,  # mới nhất trước
+              "KeyConditionExpression": own(owner)}
+    flt = None
+    if sentiment:
+        flt = Attr("sentiment").eq(sentiment)
     if product_id:
-        kwargs["IndexName"] = IDX_PRODUCT
-        kwargs["KeyConditionExpression"] = Key("product_id").eq(product_id)
-        if sentiment:
-            kwargs["FilterExpression"] = Attr("sentiment").eq(sentiment)
-    else:
-        kwargs["IndexName"] = IDX_SENTIMENT
-        kwargs["KeyConditionExpression"] = Key("sentiment").eq(sentiment)
+        c = Attr("product_id").eq(product_id)
+        flt = c if flt is None else flt & c
+    kwargs["FilterExpression"] = flt
 
     last_key = None
     token = qs.get("next_token")
@@ -89,6 +101,8 @@ def list_reviews(qs):
         if not last_key:
             break
 
+    for it in items:
+        it.pop("owner_id", None)
     out = {"items": items, "count": len(items)}
     if last_key:
         out["next_token"] = base64.urlsafe_b64encode(
@@ -98,15 +112,15 @@ def list_reviews(qs):
 
 
 # ---------- GET /stats/products ----------
-def stats_products(_qs):
+def stats_products(_qs, owner):
     counts = defaultdict(lambda: dict.fromkeys(SENTIMENTS, 0))
-    for s in SENTIMENTS:
-        for it in query_all(
-            IndexName=IDX_SENTIMENT,
-            KeyConditionExpression=Key("sentiment").eq(s),
-            ProjectionExpression="product_id",
-        ):
-            counts[it.get("product_id", "unknown")][s] += 1
+    for it in query_all(
+        IndexName=IDX_OWNER,
+        KeyConditionExpression=own(owner),
+        ProjectionExpression="product_id, sentiment",
+    ):
+        if it.get("sentiment") in SENTIMENTS:
+            counts[it.get("product_id", "unknown")][it["sentiment"]] += 1
 
     result = []
     for pid, c in counts.items():
@@ -122,7 +136,7 @@ def stats_products(_qs):
 
 
 # ---------- GET /stats/trend ----------
-def stats_trend(qs):
+def stats_trend(qs, owner):
     try:
         days = int(qs.get("days", 30))
     except ValueError:
@@ -139,15 +153,14 @@ def stats_trend(qs):
         d = (start + timedelta(days=i)).strftime("%Y-%m-%d")
         daily[d] = dict.fromkeys(SENTIMENTS, 0)
 
-    for s in SENTIMENTS:
-        for it in query_all(
-            IndexName=IDX_SENTIMENT,
-            KeyConditionExpression=Key("sentiment").eq(s) & Key("created_at").gte(start_epoch),
-            ProjectionExpression="created_at",
-        ):
-            d = to_iso(it["created_at"])[:10]
-            if d in daily:
-                daily[d][s] += 1
+    for it in query_all(
+        IndexName=IDX_OWNER,
+        KeyConditionExpression=own(owner, Key("created_at").gte(start_epoch)),
+        ProjectionExpression="created_at, sentiment",
+    ):
+        d = to_iso(it["created_at"])[:10]
+        if d in daily and it.get("sentiment") in SENTIMENTS:
+            daily[d][it["sentiment"]] += 1
 
     series = []
     for d, c in daily.items():
@@ -171,9 +184,12 @@ def handler(event, _ctx):
     fn = next((f for p, f in ROUTES.items() if path.endswith(p)), None)
     if not fn:
         return resp(404, {"error": "not found"})
+    owner = owner_of(event)
+    if not owner:
+        return resp(401, {"error": "unauthorized"})
     qs = event.get("queryStringParameters") or {}
     try:
-        res = fn(qs)
+        res = fn(qs, owner)
         log(level="INFO", path=path, params=qs, status=res["statusCode"])
         return res
     except Exception as e:

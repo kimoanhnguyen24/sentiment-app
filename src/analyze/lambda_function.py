@@ -98,6 +98,10 @@ def notify_very_negative(item):
         logger.error(json.dumps({"event": "alert_error", "error": str(err)}))
 
 def lambda_handler(event, context):
+    claims = ((event.get("requestContext") or {}).get("authorizer") or {}).get("claims") or {}
+    owner = claims.get("sub")
+    if not owner:
+        return resp(401, {"error": "unauthorized"})
     try:
         text, product_id = parse_request(event)
     except ValueError as err:
@@ -118,6 +122,7 @@ def lambda_handler(event, context):
             "scores": {k.lower(): Decimal(str(round(v, 4)))
                        for k, v in res["SentimentScore"].items()},
             "source": "realtime",
+            "owner_id": owner,
             "review_date": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "created_at": now,
             "expires_at": now + TTL_SECONDS,

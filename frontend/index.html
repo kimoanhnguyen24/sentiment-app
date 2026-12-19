@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Phân tích đánh giá khách hàng</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@400;600;700&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script src="config.js"></script>
+<style>
+:root{--bg:#f2f4f2;--card:#fff;--ink:#14241f;--mute:#6b7b75;--line:#e1e7e3;--field:#f1f3f1;--brand:#12524b;--ok:#2e7d5b;--bad:#c2362b;--ring:#d49a2a;
+font-family:'Bricolage Grotesque',system-ui,sans-serif}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);line-height:1.5}
+.top{max-width:1040px;margin:0 auto;padding:14px 12px 0;display:flex;justify-content:space-between;align-items:center}
+.top b{font-size:1.05rem}
+main{max-width:1040px;margin:0 auto;padding:12px;display:grid;gap:20px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:24px}
+.card h2{margin:0 0 16px;font-size:1.15rem;font-weight:700}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:24px}
+@media(max-width:760px){.two{grid-template-columns:1fr}}
+label{display:block;color:var(--mute);margin:0 0 6px}
+input[type=text],input[type=password],textarea{width:100%;font:inherit;color:var(--ink);background:var(--field);border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin-bottom:16px}
+textarea{min-height:120px;resize:vertical}
+.file{display:block;width:100%;background:var(--field);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:16px;font:inherit}
+button{font:inherit;font-weight:700;cursor:pointer;border-radius:8px;padding:12px 22px;border:1px solid var(--brand);background:var(--brand);color:#fff}
+button.ghost{background:#fff;color:var(--ink);border-color:var(--line)}
+button:disabled{opacity:.55;cursor:wait}
+:focus-visible{outline:3px solid var(--ring);outline-offset:2px}
+.msg{margin:14px 0 0;color:var(--ok)}.msg.err{color:var(--bad)}.hint{color:var(--mute);margin:0 0 12px}
+table{width:100%;border-collapse:collapse;margin-top:16px}
+th,td{text-align:left;padding:12px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:700;border-bottom:1px solid var(--ink)}
+td:last-child,th:last-child{white-space:nowrap}
+.wrap{overflow-x:auto}
+#login{max-width:420px;margin:12vh auto 0}
+#login .card{padding:28px}
+.link{background:none;border:0;color:var(--brand);padding:0;font-weight:600;text-decoration:underline}
+#app{display:none}
+</style>
+</head>
+<body>
+
+<div id="login" hidden>
+  <div class="card">
+    <div id="vLogin">
+      <h2 style="font-size:1.5rem">Đăng nhập</h2>
+      <label for="user">Tên đăng nhập</label>
+      <input type="text" id="user" autocomplete="username">
+      <label for="pass">Mật khẩu</label>
+      <input type="password" id="pass" autocomplete="current-password">
+      <button id="loginBtn">Đăng nhập</button>
+      <p class="hint" style="margin-top:16px">Chưa có tài khoản? <button type="button" class="link" id="toReg">Đăng ký</button></p>
+    </div>
+    <div id="vReg" hidden>
+      <h2 style="font-size:1.5rem">Đăng ký tài khoản</h2>
+      <label for="ruser">Email (dùng làm tên đăng nhập)</label>
+      <input type="text" id="ruser" autocomplete="email">
+      <label for="rpass">Mật khẩu</label>
+      <input type="password" id="rpass" autocomplete="new-password">
+      <label for="rpass2">Nhập lại mật khẩu</label>
+      <input type="password" id="rpass2" autocomplete="new-password">
+      <p class="hint">Mật khẩu từ 8 ký tự, có chữ hoa, chữ thường, số và ký tự đặc biệt.</p>
+      <button id="regBtn">Đăng ký</button>
+      <p class="hint" style="margin-top:16px">Đã có tài khoản? <button type="button" class="link" id="toLogin1">Đăng nhập</button></p>
+    </div>
+    <div id="vConf" hidden>
+      <h2 style="font-size:1.5rem">Xác nhận email</h2>
+      <p class="hint">Mã 6 số đã được gửi đến <b id="confMail"></b>.</p>
+      <label for="code">Mã xác nhận</label>
+      <input type="text" id="code" inputmode="numeric" autocomplete="one-time-code">
+      <button id="confBtn">Xác nhận</button>
+      <p class="hint" style="margin-top:16px"><button type="button" class="link" id="resend">Gửi lại mã</button> · <button type="button" class="link" id="toLogin2">Quay lại đăng nhập</button></p>
+    </div>
+    <p id="loginMsg" class="msg err" aria-live="polite"></p>
+  </div>
+</div>
+
+<div id="app">
+  <div class="top"><b>Phân tích đánh giá khách hàng</b><button id="logout" class="ghost">Đăng xuất</button></div>
+  <main>
+    <div class="two">
+      <section class="card">
+        <h2>Phân tích một đánh giá</h2>
+        <label for="pid">Mã sản phẩm</label>
+        <input type="text" id="pid" maxlength="64">
+        <label for="text">Nội dung đánh giá</label>
+        <textarea id="text"></textarea>
+        <button id="analyze">Phân tích</button>
+        <p id="analyzeOut" class="msg" aria-live="polite"></p>
+      </section>
+      <section class="card">
+        <h2>Tải lên file CSV</h2>
+        <p class="hint">Cột bắt buộc: product_id, text, review_date.</p>
+        <input type="file" id="csv" accept=".csv" class="file">
+        <button id="upload">Tải lên</button>
+        <p id="uploadOut" class="msg" aria-live="polite"></p>
+      </section>
+    </div>
+
+    <section class="card">
+      <h2>Đánh giá tiêu cực mới nhất</h2>
+      <button id="reload" class="ghost">Làm mới dữ liệu</button>
+      <div class="wrap"><table>
+        <thead><tr><th>Ngày</th><th>Sản phẩm</th><th>Nội dung</th><th>Điểm tiêu cực</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table></div>
+      <p id="listOut" class="msg err"></p>
+    </section>
+
+    <div class="two">
+      <section class="card"><h2>Cảm xúc theo sản phẩm</h2><canvas id="chProducts"></canvas></section>
+      <section class="card"><h2>Xu hướng 30 ngày</h2><canvas id="chTrend"></canvas></section>
+    </div>
+  </main>
+</div>
+
+<script>
+const C = window.APP_CONFIG, $ = id => document.getElementById(id);
+const REGION = (C.apiUrl.match(/execute-api\.([a-z0-9-]+)\./) || [])[1];
+const COL = {POSITIVE:'#2e7d5b', NEGATIVE:'#c2362b', NEUTRAL:'#8a9a94', MIXED:'#d49a2a'};
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+// ---------- Đăng nhập Cognito (tên đăng nhập + mật khẩu) ----------
+async function cognito(target, body){
+  const r = await fetch(`https://cognito-idp.${REGION}.amazonaws.com/`, {method:'POST',
+    headers:{'Content-Type':'application/x-amz-json-1.1','X-Amz-Target':'AWSCognitoIdentityProviderService.'+target},
+    body:JSON.stringify(body)});
+  const d = await r.json().catch(()=>({}));
+  if(!r.ok) throw new Error(d.__type || 'Error');
+  return d;
+}
+function saveAuth(a, oldRefresh){
+  sessionStorage.setItem('tok', JSON.stringify({id:a.IdToken, refresh:a.RefreshToken || oldRefresh, exp:Date.now()+(a.ExpiresIn-60)*1000}));
+}
+async function login(){
+  const msg = $('loginMsg'); setMsg('');
+  const u = $('user').value.trim(), p = $('pass').value;
+  if(!u || !p){ msg.textContent = 'Nhập tên đăng nhập và mật khẩu.'; return; }
+  $('loginBtn').disabled = true;
+  try{
+    const d = await cognito('InitiateAuth', {AuthFlow:'USER_PASSWORD_AUTH', ClientId:C.clientId, AuthParameters:{USERNAME:u, PASSWORD:p}});
+    if(!d.AuthenticationResult){ msg.textContent = 'Tài khoản cần đặt lại mật khẩu. Hãy liên hệ quản trị viên.'; }
+    else { saveAuth(d.AuthenticationResult); $('pass').value=''; start(); }
+  }catch(e){
+    msg.textContent = /NotAuthorized|UserNotFound/.test(e.message) ? 'Sai tên đăng nhập hoặc mật khẩu.'
+      : /UserNotConfirmed/.test(e.message) ? 'Tài khoản chưa được xác nhận.' : 'Không đăng nhập được, hãy thử lại.';
+  }
+  $('loginBtn').disabled = false;
+}
+async function idToken(){
+  const t = JSON.parse(sessionStorage.getItem('tok') || 'null');
+  if(!t) return null;
+  if(Date.now() < t.exp) return t.id;
+  try{
+    const d = await cognito('InitiateAuth', {AuthFlow:'REFRESH_TOKEN_AUTH', ClientId:C.clientId, AuthParameters:{REFRESH_TOKEN:t.refresh}});
+    saveAuth(d.AuthenticationResult, t.refresh);
+    return d.AuthenticationResult.IdToken;
+  }catch{ sessionStorage.removeItem('tok'); return null; }
+}
+function logout(){ sessionStorage.clear(); showLogin(); }
+
+let pending = '';
+const VIEWS = {login:'vLogin', reg:'vReg', conf:'vConf'};
+function setMsg(t, ok){ const e = $('loginMsg'); e.textContent = t || ''; e.className = ok ? 'msg' : 'msg err'; }
+function view(n, m, ok){ for(const k in VIEWS) $(VIEWS[k]).hidden = (k !== n); setMsg(m, ok); }
+async function register(){
+  const u = $('ruser').value.trim(), p = $('rpass').value;
+  if(!/^\S+@\S+\.\S+$/.test(u)){ setMsg('Nhập email hợp lệ.'); return; }
+  if(p !== $('rpass2').value){ setMsg('Hai mật khẩu không khớp.'); return; }
+  $('regBtn').disabled = true; setMsg('');
+  try{
+    await cognito('SignUp', {ClientId:C.clientId, Username:u, Password:p});
+    pending = u; $('confMail').textContent = u;
+    view('conf', 'Đã gửi mã xác nhận, hãy kiểm tra email (cả mục Spam).', true);
+  }catch(e){
+    if(/UsernameExists/.test(e.message)){
+      pending = u; $('confMail').textContent = u;
+      view('conf', 'Email này đã đăng ký. Nếu chưa xác nhận, nhập mã hoặc bấm Gửi lại mã; nếu đã xác nhận, quay lại đăng nhập.');
+    } else setMsg(/InvalidPassword/.test(e.message) ? 'Mật khẩu chưa đủ mạnh: cần 8 ký tự, có chữ hoa, chữ thường, số và ký tự đặc biệt.'
+      : /NotAuthorized/.test(e.message) ? 'Hệ thống chưa mở đăng ký.' : 'Không đăng ký được, hãy thử lại.');
+  }
+  $('regBtn').disabled = false;
+}
+async function confirmReg(){
+  const code = $('code').value.trim();
+  if(!code){ setMsg('Nhập mã xác nhận.'); return; }
+  $('confBtn').disabled = true;
+  try{
+    await cognito('ConfirmSignUp', {ClientId:C.clientId, Username:pending, ConfirmationCode:code});
+    $('user').value = pending; $('code').value = '';
+    view('login', 'Xác nhận thành công. Hãy đăng nhập.', true);
+  }catch(e){
+    setMsg(/CodeMismatch/.test(e.message) ? 'Mã không đúng.' : /ExpiredCode/.test(e.message) ? 'Mã đã hết hạn, bấm Gửi lại mã.' : 'Không xác nhận được, hãy thử lại.');
+  }
+  $('confBtn').disabled = false;
+}
+async function resend(){
+  try{ await cognito('ResendConfirmationCode', {ClientId:C.clientId, Username:pending}); setMsg('Đã gửi lại mã, hãy kiểm tra email.', true); }
+  catch{ setMsg('Không gửi lại được, hãy thử sau ít phút.'); }
+}
+
+async function api(path, opt = {}){
+  const tok = await idToken();
+  if(!tok){ showLogin(); throw new Error('Phiên đăng nhập đã hết hạn, hãy đăng nhập lại.'); }
+  const r = await fetch(C.apiUrl + path, {...opt, headers:{'Authorization':tok, 'Content-Type':'application/json'}});
+  const data = await r.json().catch(()=>({}));
+  if(r.status === 429) throw new Error('Gửi quá nhanh, hãy thử lại sau vài giây.');
+  if(!r.ok) throw new Error(data.error || data.message || `Lỗi ${r.status}`);
+  return data;
+}
+
+// ---------- Chức năng ----------
+async function analyze(){
+  const out = $('analyzeOut'); out.className = 'msg';
+  const pid = $('pid').value.trim(), text = $('text').value.trim();
+  if(!pid || !text){ out.className = 'msg err'; out.textContent = 'Nhập mã sản phẩm và nội dung đánh giá.'; return; }
+  $('analyze').disabled = true; out.textContent = 'Đang phân tích...';
+  try{
+    const r = await api('/analyze', {method:'POST', body:JSON.stringify({product_id:pid, text})});
+    const s = r.scores || {}, v = s[r.sentiment.toLowerCase()] ?? s[r.sentiment] ?? 0;
+    out.textContent = `Kết quả: ${r.sentiment} (${Math.round(v * 100)}%)`;
+    loadAll();
+  }catch(e){ out.className = 'msg err'; out.textContent = e.message; }
+  $('analyze').disabled = false;
+}
+async function upload(){
+  const out = $('uploadOut'); out.className = 'msg'; const f = $('csv').files[0];
+  if(!f){ out.className = 'msg err'; out.textContent = 'Chọn một file .csv trước.'; return; }
+  if(f.size > 5 * 1024 * 1024){ out.className = 'msg err'; out.textContent = 'File vượt quá 5 MB.'; return; }
+  $('upload').disabled = true; out.textContent = 'Đang tải lên...';
+  try{
+    const u = await api('/upload-url', {method:'POST', body:'{}'});
+    const r = await fetch(u.upload_url, {method:'PUT', headers:{'Content-Type':'text/csv'}, body:f});
+    if(!r.ok) throw new Error('Tải lên thất bại (' + r.status + ')');
+    out.textContent = 'Đã tải lên. Hệ thống đang xử lý, bấm Làm mới dữ liệu sau ít phút.';
+    setTimeout(loadAll, 30000);
+  }catch(e){ out.className = 'msg err'; out.textContent = e.message; }
+  $('upload').disabled = false;
+}
+async function loadReviews(){
+  const out = $('listOut'); out.textContent = '';
+  try{
+    const r = await api('/reviews?sentiment=NEGATIVE&limit=20');
+    $('rows').innerHTML = r.items.map(i => `<tr><td>${esc(i.review_date)}</td><td>${esc(i.product_id)}</td><td>${esc(i.text)}</td>
+      <td>${Number((i.scores || {}).negative ?? 0).toFixed(2)}</td></tr>`).join('');
+  }catch(e){ out.textContent = e.message; }
+}
+let ch1, ch2;
+async function loadCharts(){
+  try{
+    const p = (await api('/stats/products')).products;
+    ch1?.destroy();
+    ch1 = new Chart($('chProducts'), {type:'bar',
+      data:{labels:p.map(x => x.product_id),
+        datasets:['POSITIVE','NEGATIVE','NEUTRAL','MIXED'].map(k => ({label:k, backgroundColor:COL[k], data:p.map(x => x.counts[k])}))},
+      options:{scales:{x:{stacked:true}, y:{stacked:true, beginAtZero:true, ticks:{precision:0}}}}});
+    const t = (await api('/stats/trend?days=30')).series;
+    ch2?.destroy();
+    ch2 = new Chart($('chTrend'), {type:'line',
+      data:{labels:t.map(x => x.date.slice(5)),
+        datasets:['POSITIVE','NEGATIVE'].map(k => ({label:k, borderColor:COL[k], backgroundColor:COL[k], pointRadius:3, data:t.map(x => x.counts[k])}))},
+      options:{scales:{y:{beginAtZero:true, ticks:{precision:0}}}}});
+  }catch(e){ console.error(e); }
+}
+const loadAll = () => { loadReviews(); loadCharts(); };
+
+function showLogin(){ $('app').style.display = 'none'; $('login').hidden = false; view('login'); }
+function start(){ $('login').hidden = true; $('app').style.display = 'block'; loadAll(); }
+$('loginBtn').onclick = login; $('logout').onclick = logout;
+$('toReg').onclick = () => view('reg'); $('toLogin1').onclick = $('toLogin2').onclick = () => view('login');
+$('regBtn').onclick = register; $('confBtn').onclick = confirmReg; $('resend').onclick = resend;
+$('rpass2').addEventListener('keydown', e => { if(e.key === 'Enter') register(); });
+$('code').addEventListener('keydown', e => { if(e.key === 'Enter') confirmReg(); });
+$('pass').addEventListener('keydown', e => { if(e.key === 'Enter') login(); });
+$('analyze').onclick = analyze; $('upload').onclick = upload; $('reload').onclick = loadAll;
+(async () => (await idToken()) ? start() : showLogin())();
+</script>
+</body>
+</html>

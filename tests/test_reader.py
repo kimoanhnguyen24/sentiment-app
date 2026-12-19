@@ -18,8 +18,11 @@ def load(name):
 app = load("reader")
 
 
-def call(path, qs=None):
-    return app.handler({"path": path, "queryStringParameters": qs}, None)
+def call(path, qs=None, sub="user-1"):
+    event = {"path": path, "queryStringParameters": qs}
+    if sub:
+        event["requestContext"] = {"authorizer": {"claims": {"sub": sub}}}
+    return app.handler(event, None)
 
 
 def test_reviews_needs_a_filter():
@@ -46,6 +49,11 @@ def test_trend_rejects_bad_days():
 
 def test_unknown_path_is_404():
     assert call("/nope")["statusCode"] == 404
+
+
+def test_requires_login():
+    for path in ("/reviews", "/stats/products", "/stats/trend"):
+        assert call(path, {"sentiment": "NEGATIVE"}, sub=None)["statusCode"] == 401
 
 
 def test_error_body_is_json_with_error_key():
